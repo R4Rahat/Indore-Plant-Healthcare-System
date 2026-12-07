@@ -1,30 +1,82 @@
+import io
+import json
+
+import numpy as np
+import tensorflow as tf
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
-from predict import run_pipeline
+from care_advice import CARE_ADVICE
 
-app = FastAPI(title="Plant Health API")
+MODEL_PATH = "plant_model_v2.keras"
+LABELS_PATH = "class_names.json"
+IMG_SIZE = (224, 224)
+THRESHOLD = 0.70  # below this, answer "not sure"
+
+# Loaded once at startup, not on every request.
+model = tf.keras.models.load_model(MODEL_PATH)
+class_names = json.load(open(LABELS_PATH))
+
+app = FastAPI(title="Indoor Plant Health API")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173"],  # Vite dev server
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-@app.get("/")
-def health_check():
-    return {"ok": True}
+def pretty(text: str) -> str:
+    return text.replace("_", " ")
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "classes": len(class_names)}
 
 
 @app.post("/predict")
-def predict(file: UploadFile = File(...)):
+async def predict(file: UploadFile = File(...)):
     if not (file.content_type or "").startswith("image/"):
         raise HTTPException(status_code=400, detail="Please upload an image file.")
+
     try:
-        img = Image.open(file.file).convert("RGB")
-    except UnidentifiedImageError:
+        img = Image.open(io.BytesIO(await file.read())).convert("RGB")
+    except Exception:
         raise HTTPException(status_code=400, detail="Could not read this image.")
-    return run_pipeline(img)
+
+    # The model already contains preprocessing, so pass raw 0-255 pixels.
+    img = img.resize(IMG_SIZE, Image.BILINEAR)
+    arr = np.expand_dims(np.array(img, dtype="float32"), axis=0)
+
+    probs = model.predict(arr, verbose=0)[0]
+    order = np.argsort(probs)[::-1][:3]
+    top = int(order[0])
+    confidence = float(probs[top])
+
+    alternatives = [
+        {"label": pretty(class_names[i].replace("___", " - ")), "confidence": float(probs[i])}
+        for i in order
+    ]
+
+    if confidence < THRESHOLD:
+        return {
+            "supported": False,
+            "confidence": confidence,
+            "message": "Not sure about this one. Try a clear, close-up photo of a single leaf.",
+            "alternatives": alternatives,
+        }
+
+    label = class_names[top]
+    plant, condition = label.split("___")
+    return {
+        "supported": True,
+        "plant": pretty(plant),
+        "condition": pretty(condition),
+        "is_healthy": condition.lower() == "healthy",
+        "confidence": confidence,
+        "care": CARE_ADVICE.get(label, []),
+        "alternatives": alternatives,
+    }
