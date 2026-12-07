@@ -122,6 +122,4 @@ Test accuracy: **91%** on 128 test images. Weakest classes were snake plant leaf
 - Compare training with and without synthetic (Stable Diffusion) images, tested on real images only.
 - Add more plant species.
 
-## Dataset
 
-Source: _add the dataset name, link, and license here._
